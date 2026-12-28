@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const mod=await import('data:text/javascript;base64,'+Buffer.from(await readFile(new URL('../functions/api/[[route]].js',import.meta.url))).toString('base64'));
+const env={SUPABASE_URL:'https://db.example',SUPABASE_ANON_KEY:'public',SUPABASE_SERVICE_ROLE_KEY:'private',MM_CHECKOUT_MODE:'test',MM_PUBLIC_ORIGIN:'https://preview.example',MP_ACCESS_TOKEN:'test_token',MP_WEBHOOK_SECRET:'test_secret'};
+const uid='12345678-1234-1234-1234-123456789012';
+let records=[],billing=[],calls=[];
+globalThis.fetch=async(url,opt={})=>{
+ calls.push({url,method:opt.method});
+ if(url.includes('/auth/v1/user'))return Response.json({id:uid,email:'tester@example.invalid',email_confirmed_at:'2026-01-01'});
+ if(url.includes('/mm_billing'))return Response.json(billing);
+ if(url.includes('/mm_journal'))return Response.json(records);
+ if(url.includes('/mm_budget'))return Response.json([]);
+ throw Error('Unexpected request');
+};
+const call=async(route,method='GET',data,auth=true,e=env,origin='https://preview.example')=>{
+ const req=new Request('https://preview.example/api/'+route,{method,headers:{...(auth?{Authorization:'Bearer fake-token'}:{}),...(method==='GET'?{}:{Origin:origin}), 'Content-Type':'application/json'},...(data===undefined?{}:{body:JSON.stringify(data)})});
+ const response=await mod.onRequest({request:req,env:e});return {status:response.status,data:await response.json()};
+};
+let x=await call('config','GET',undefined,false,{});assert.equal(x.data.auth,false);assert.equal(x.data.checkout,false);
+x=await call('config');assert.equal(x.data.plans.monthly.amount,9.9);assert.equal(x.data.plans.annual.amount,79.9);assert.equal(x.data.checkout,false);assert(!JSON.stringify(x.data).includes('private'));
+x=await call('account','GET',undefined,false);assert.equal(x.status,401);
+x=await call('account');assert.equal(x.data.pro,false);
+x=await call('journal');assert.equal(x.status,403);
+x=await call('checkout','POST',{plan:'monthly',accept:true});assert.equal(x.status,503);
+x=await call('checkout','POST',{plan:'monthly',accept:true},true,env,'https://other.example');assert.equal(x.status,403);
+billing=[{user_id:uid,environment:'test',plan:'monthly',status:'authorized',paid_until:null}];
+x=await call('account');assert.equal(x.data.pro,false);
+billing[0].paid_until='2099-01-01';x=await call('account');assert.equal(x.data.pro,true);x=await call('journal');assert.equal(x.status,200);
+assert(calls.some(c=>c.url.includes('mm_journal?user_id=eq.'+uid)));
+billing[0].environment='live';x=await call('journal');assert.equal(x.status,403);
+x=await call('webhook','POST',{},false,{...env,MM_CHECKOUT_ENABLED:'true',MM_TEST_APPROVED:'true'});assert.equal(x.status,401);
+console.log('PASS: preços, modo seguro, configuração, autenticação, escopo de usuário, autorização PRO, webhook rejeitado sem assinatura');
