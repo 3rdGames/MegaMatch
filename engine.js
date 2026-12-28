@@ -1,0 +1,15 @@
+const TOTAL=50063860, SINGLE=21790;
+const choose=Array.from({length:61},()=>Array(7).fill(0));
+for(let n=0;n<=60;n++){choose[n][0]=1;for(let k=1;k<=Math.min(n,6);k++)choose[n][k]=(n?choose[n-1][k-1]+choose[n-1][k]:0)}
+function randomTicket(){let a=Array.from({length:60},(_,i)=>i+1);for(let i=0;i<6;i++){let j=i+Math.floor(Math.random()*(60-i));[a[i],a[j]]=[a[j],a[i]]}return a.slice(0,6).sort((a,b)=>a-b)}
+function generate(existing,count,mode,balance){let games=existing.map(a=>a.slice()), usage=new Int16Array(61), keys=new Set(games.map(a=>a.join(',')));games.flat().forEach(x=>usage[x]++);for(let n=0;n<count;n++){let best=null,score=Infinity;for(let attempt=0;attempt<(mode==='random'?10000:1000);attempt++){let a=randomTicket();if(keys.has(a.join(',')))continue;if(balance&&(a.filter(x=>x%2).length!==3||a.filter(x=>x<=30).length!==3))continue;if(mode==='random'){best=a;break}let cost=a.reduce((s,x)=>s+usage[x],0)*0.25;for(let g of games){let shared=a.filter(x=>g.includes(x)).length;if(shared>=2)cost+=(shared===2?1:shared===3?18:shared===4?160:1800)}if(cost<score){score=cost;best=a;if(cost===0)break}}if(!best)throw Error('Não foi possível gerar jogos distintos.');games.push(best);keys.add(best.join(','));best.forEach(x=>usage[x]++)}return games}
+function analyze(games,manualCount,onProgress=()=>{}){let bits=new Uint8Array(Math.ceil(TOTAL/4)),counts=[0,0,0,0],rows=[],before=[0,0,0,0];function mark(a,t){a.sort((x,y)=>x-y);let r=0;for(let i=0;i<6;i++)r+=choose[a[i]-1][i+1];let idx=r>>>2,shift=(r&3)*2,prev=(bits[idx]>>>shift)&3;if(t>prev){if(prev)counts[prev]--;counts[t]++;bits[idx]=(bits[idx]&~(3<<shift))|(t<<shift)}}for(let g=0;g<games.length;g++){let ticket=games[g],old=counts[1]+counts[2]+counts[3],outside=[];for(let n=1;n<=60;n++)if(!ticket.includes(n))outside.push(n);mark(ticket.slice(),3);for(let i=0;i<6;i++){let five=ticket.filter((_,idx)=>idx!==i);for(let x of outside)mark([...five,x],2)}for(let i=0;i<6;i++)for(let j=i+1;j<6;j++){let four=ticket.filter((_,idx)=>idx!==i&&idx!==j);for(let x=0;x<54;x++)for(let y=x+1;y<54;y++)mark([...four,outside[x],outside[y]],1)}let extra=counts[1]+counts[2]+counts[3]-old;rows.push({extra,coverage:extra/SINGLE});if(g+1===manualCount)before=counts.slice();onProgress(g+1,games.length)}return {counts,before,rows}}
+function calculate({manual,count,mode,balance,kind},progress=()=>{}){
+  if(kind==='manual'){return {games:manual,manualCount:manual.length,...analyze(manual,manual.length,(d,t)=>progress(d/t))}}
+  let combined=generate(manual,count,mode,balance),games=combined.slice(manual.length);
+  let result=analyze(games,0,(d,t)=>progress((d/t)*(manual.length?.5:1)));
+  if(manual.length){let analysis=analyze(combined,manual.length,(d,t)=>progress(.5+.5*d/t));result.combined=analysis.counts;result.before=analysis.before}
+  return {games,manualCount:0,...result}
+}
+if(typeof self!=='undefined')self.onmessage=e=>{try{self.postMessage(calculate(e.data,p=>self.postMessage({progress:p})))}catch(err){self.postMessage({error:err.message})}};
+if(typeof module!=='undefined')module.exports={generate,analyze,calculate,TOTAL,SINGLE};
