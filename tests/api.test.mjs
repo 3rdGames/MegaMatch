@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 const mod=await import('data:text/javascript;base64,'+Buffer.from(await readFile(new URL('../functions/api/[[route]].js',import.meta.url))).toString('base64'));
-const env={SUPABASE_URL:'https://db.example',SUPABASE_ANON_KEY:'public',SUPABASE_SERVICE_ROLE_KEY:'private',MM_CHECKOUT_MODE:'test',MM_PUBLIC_ORIGIN:'https://preview.example',MP_ACCESS_TOKEN:'test_token',MP_WEBHOOK_SECRET:'test_secret'};
+const jwt=role=>'fake.'+Buffer.from(JSON.stringify({role})).toString('base64url')+'.signature';
+const env={SUPABASE_URL:'https://db.example',SUPABASE_ANON_KEY:jwt('anon'),SUPABASE_SERVICE_ROLE_KEY:jwt('service_role'),MM_CHECKOUT_MODE:'test',MM_PUBLIC_ORIGIN:'https://preview.example',MP_ACCESS_TOKEN:'test_token',MP_WEBHOOK_SECRET:'test_secret'};
 const uid='12345678-1234-1234-1234-123456789012';
 let records=[],billing=[],calls=[];
 globalThis.fetch=async(url,opt={})=>{
  calls.push({url,method:opt.method});
+ if(url.includes('/auth/v1/settings')||url.includes('/preapproval/search'))return Response.json({});
  if(url.includes('/auth/v1/user'))return Response.json({id:uid,email:'tester@example.invalid',email_confirmed_at:'2026-01-01'});
  if(url.includes('/mm_billing'))return Response.json(billing);
  if(url.includes('/mm_journal'))return Response.json(records);
@@ -17,7 +19,10 @@ const call=async(route,method='GET',data,auth=true,e=env,origin='https://preview
  const response=await mod.onRequest({request:req,env:e});return {status:response.status,data:await response.json()};
 };
 let x=await call('config','GET',undefined,false,{});assert.equal(x.data.auth,false);assert.equal(x.data.checkout,false);
-x=await call('config');assert.equal(x.data.plans.monthly.amount,9.9);assert.equal(x.data.plans.annual.amount,79.9);assert.equal(x.data.checkout,false);assert(!JSON.stringify(x.data).includes('private'));
+x=await call('config');assert.equal(x.data.plans.monthly.amount,9.9);assert.equal(x.data.plans.annual.amount,79.9);assert.equal(x.data.checkout,false);assert(!JSON.stringify(x.data).includes(env.SUPABASE_SERVICE_ROLE_KEY));
+x=await call('config','GET',undefined,false,{...env,SUPABASE_ANON_KEY:env.SUPABASE_SERVICE_ROLE_KEY});assert.equal(x.data.auth,false);assert.equal(x.data.anonKey,null);
+x=await call('diagnostics','GET',undefined,false,{...env,MM_DIAGNOSTICS_ENABLED:'true'});assert.deepEqual(x.data,{authConfigured:true,authKey:true,database:true,paymentApi:true,checkout:false,mode:'test'});
+x=await call('diagnostics','GET',undefined,false);assert.equal(x.status,404);
 x=await call('account','GET',undefined,false);assert.equal(x.status,401);
 x=await call('account');assert.equal(x.data.pro,false);
 x=await call('journal');assert.equal(x.status,403);
