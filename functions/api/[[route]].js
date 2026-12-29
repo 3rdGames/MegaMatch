@@ -5,7 +5,21 @@ const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers
 class ApiError extends Error{constructor(status,message){super(message);this.status=status}}
 const fail=(status,message)=>{throw new ApiError(status,message)};
 const mode=e=>e.MM_CHECKOUT_MODE==='live'?'live':'test';
-function authReady(e){return Boolean(e.SUPABASE_URL&&e.SUPABASE_ANON_KEY&&e.SUPABASE_SERVICE_ROLE_KEY)}
+function jwtRole(value){try{const part=value.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');return JSON.parse(atob(part)).role||''}catch{return ''}}
+function authReady(e){return Boolean(e.SUPABASE_URL&&jwtRole(e.SUPABASE_ANON_KEY)==='anon'&&jwtRole(e.SUPABASE_SERVICE_ROLE_KEY)==='service_role')}
+async function diagnostic(e){
+ if(mode(e)!=='test'||e.MM_DIAGNOSTICS_ENABLED!=='true')fail(404,'Recurso não encontrado.');
+ const results={authConfigured:authReady(e),authKey:false,database:false,paymentApi:false,checkout:payReady(e),mode:mode(e)};
+ const check=async(url,headers)=>{try{const r=await fetch(url,{headers,signal:AbortSignal.timeout(8000)});if(r.body)await r.body.cancel();return r.ok}catch{return false}};
+ if(results.authConfigured){
+  [results.authKey,results.database]=await Promise.all([
+   check(e.SUPABASE_URL+'/auth/v1/settings',{apikey:e.SUPABASE_ANON_KEY}),
+   check(e.SUPABASE_URL+'/rest/v1/mm_billing?select=user_id&limit=0',{apikey:e.SUPABASE_SERVICE_ROLE_KEY,Authorization:'Bearer '+e.SUPABASE_SERVICE_ROLE_KEY})
+  ]);
+ }
+ if(e.MP_ACCESS_TOKEN)results.paymentApi=await check(MP_HOST+'/preapproval/search?limit=1',{Authorization:'Bearer '+e.MP_ACCESS_TOKEN});
+ return reply(results);
+}
 function payReady(e){return authReady(e)&&e.MM_CHECKOUT_ENABLED==='true'&&!!e.MP_ACCESS_TOKEN&&!!e.MP_WEBHOOK_SECRET&&!!e.MM_PUBLIC_ORIGIN&&(mode(e)==='live'?e.MM_LIVE_APPROVED==='true':e.MM_TEST_APPROVED==='true')}
 const cents=n=>Math.round(Number(n)*100);
 const cleanOrigin=e=>{try{return new URL(e.MM_PUBLIC_ORIGIN).origin}catch{return ''}};
@@ -76,6 +90,7 @@ async function hook(req,e){
 export async function onRequest({request:req,env:e}){
  try{
  const route=new URL(req.url).pathname.replace(/^\/api\/?/,'').replace(/\/$/,'');
+ if(route==='diagnostics'&&req.method==='GET'&&cleanOrigin(e)===new URL(req.url).origin)return await diagnostic(e);
  if(route==='config'&&req.method==='GET')return reply({auth:authReady(e),checkout:payReady(e),mode:mode(e),supabaseUrl:authReady(e)?e.SUPABASE_URL:null,anonKey:authReady(e)?e.SUPABASE_ANON_KEY:null,plans:PLANS});
  if(route==='webhook'&&req.method==='POST')return await hook(req,e);
  if(!['GET','POST','DELETE'].includes(req.method))fail(405,'Método inválido.');
